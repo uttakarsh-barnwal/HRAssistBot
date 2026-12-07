@@ -155,9 +155,12 @@ async def handle_chat(
                         role="model",
                         text=llm_resp.text,
                         function_calls=llm_resp.function_calls,
+                        raw_content=llm_resp.raw_content,
                     )
                 )
-                func_responses: list[tuple[str, dict[str, Any]]] = []
+                func_responses: list[
+                    tuple[str, dict[str, Any]] | tuple[str, dict[str, Any], str | None]
+                ] = []
                 for fc in llm_resp.function_calls:
                     try:
                         result = executor.execute(fc.name, fc.args)
@@ -191,7 +194,7 @@ async def handle_chat(
                             None,
                         )
 
-                    func_responses.append((fc.name, result))
+                    func_responses.append((fc.name, result, fc.id))
 
                 messages.append(
                     LLMMessage(role="user", function_responses=func_responses)

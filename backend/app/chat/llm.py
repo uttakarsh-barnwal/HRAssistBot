@@ -44,6 +44,7 @@ class LLMMalformedError(Exception):
 class LLMFunctionCall:
     name: str
     args: dict[str, Any] = field(default_factory=dict)
+    id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,10 @@ class LLMMessage:
     role: str  # "user" or "model"
     text: str | None = None
     function_calls: list[LLMFunctionCall] = field(default_factory=list)
-    function_responses: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    function_responses: list[
+        tuple[str, dict[str, Any]] | tuple[str, dict[str, Any], str | None]
+    ] = field(default_factory=list)
+    raw_content: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,7 @@ class LLMResponse:
     function_calls: list[LLMFunctionCall] = field(default_factory=list)
     finish_reason: str | None = None
     is_blocked: bool = False
+    raw_content: Any | None = None
 
 
 class LLMClient(Protocol):
@@ -77,6 +82,9 @@ class LLMClient(Protocol):
 def _to_genai_contents(messages: list[LLMMessage]) -> list[types.Content]:
     contents: list[types.Content] = []
     for msg in messages:
+        if msg.raw_content is not None:
+            contents.append(msg.raw_content)
+            continue
         parts: list[types.Part] = []
         if msg.text:
             parts.append(types.Part.from_text(text=msg.text))
@@ -84,10 +92,19 @@ def _to_genai_contents(messages: list[LLMMessage]) -> list[types.Content]:
             parts.append(
                 types.Part.from_function_call(name=fc.name, args=fc.args)
             )
-        for name, response_data in msg.function_responses:
-            parts.append(
-                types.Part.from_function_response(name=name, response=response_data)
-            )
+        for item in msg.function_responses:
+            if len(item) == 3:
+                name, response_data, call_id = item
+                parts.append(
+                    types.Part.from_function_response(
+                        name=name, response=response_data, id=call_id
+                    )
+                )
+            else:
+                name, response_data = item
+                parts.append(
+                    types.Part.from_function_response(name=name, response=response_data)
+                )
         contents.append(types.Content(role=msg.role, parts=parts))
     return contents
 
@@ -211,6 +228,7 @@ class GeminiLLMClient:
             if fc is not None:
                 name = getattr(fc, "name", None)
                 args = getattr(fc, "args", None)
+                fc_id = getattr(fc, "id", None)
                 if not isinstance(name, str) or not name:
                     raise LLMMalformedError("Invalid function call name.", code="LLM_MALFORMED_CALL")
                 if args is None:
@@ -219,8 +237,10 @@ class GeminiLLMClient:
                     args_dict = args
                 else:
                     raise LLMMalformedError("Invalid function call args.", code="LLM_MALFORMED_CALL")
-                function_calls.append(LLMFunctionCall(name=name, args=args_dict))
+                function_calls.append(LLMFunctionCall(name=name, args=args_dict, id=fc_id))
             else:
+                if getattr(part, "thought", False):
+                    continue
                 part_text = getattr(part, "text", None)
                 if isinstance(part_text, str) and part_text:
                     text_chunks.append(part_text)
@@ -234,4 +254,5 @@ class GeminiLLMClient:
             function_calls=function_calls,
             finish_reason=finish_reason,
             is_blocked=False,
+            raw_content=content,
         )
