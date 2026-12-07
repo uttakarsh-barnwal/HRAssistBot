@@ -120,20 +120,24 @@ export function ChatScreen({ token, profile, onLogout, onUnauthorized }: Props) 
   }
 
   return (
-    <div className="chat-shell">
-      <header className="chat-header">
-        <div>
-          <h1>Acme Software HR Assistant</h1>
-          {profile && (
-            <p className="user-meta">
-              Signed in as {profile.name} ({profile.designation})
-            </p>
-          )}
-        </div>
-        <button type="button" className="secondary-btn" onClick={onLogout}>
-          Logout
-        </button>
-      </header>
+    <div className="app-backdrop">
+      <div className="chat-shell">
+        <header className="chat-header">
+          <div className="header-brand">
+            <div className="brand-badge brand-badge-sm" aria-hidden="true">AS</div>
+            <div>
+              <h1>Acme Software HR Assistant</h1>
+              {profile && (
+                <p className="user-meta">
+                  Signed in as {profile.name} ({profile.designation})
+                </p>
+              )}
+            </div>
+          </div>
+          <button type="button" className="secondary-btn" onClick={onLogout}>
+            Logout
+          </button>
+        </header>
 
       <div className="quick-actions" aria-label="Quick actions">
         {QUICK_ACTIONS.map((label) => (
@@ -152,7 +156,11 @@ export function ChatScreen({ token, profile, onLogout, onUnauthorized }: Props) 
       <main className="message-list" aria-live="polite">
         {messages.length === 0 && (
           <div className="empty-chat">
-            Ask about your profile, leave balances, leave history, or Acme Software leave policy.
+            <div className="empty-icon" aria-hidden="true">💬</div>
+            <h2>How can I help today?</h2>
+            <p>
+              Ask about your profile, leave balances, leave history, or Acme Software leave policy.
+            </p>
           </div>
         )}
 
@@ -164,6 +172,9 @@ export function ChatScreen({ token, profile, onLogout, onUnauthorized }: Props) 
               className={`message-row ${msg.role === "user" ? "row-user" : "row-bot"}`}
             >
               <div className={`bubble ${msg.role === "user" ? "bubble-user" : isError ? "bubble-error" : "bubble-bot"}`}>
+                <span className="sender-label">
+                  {msg.role === "user" ? "You" : "HR Assistant"}
+                </span>
                 <p className="message-text">{msg.text}</p>
                 {msg.isRateLimited && rateLimitCountdown > 0 && (
                   <p className="countdown-note">
@@ -192,7 +203,12 @@ export function ChatScreen({ token, profile, onLogout, onUnauthorized }: Props) 
         {loading && (
           <div className="message-row row-bot">
             <div className="bubble bubble-bot loading-bubble" role="status">
-              Thinking...
+              <span className="typing-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>Thinking...</span>
             </div>
           </div>
         )}
@@ -221,6 +237,7 @@ export function ChatScreen({ token, profile, onLogout, onUnauthorized }: Props) 
           Send
         </button>
       </form>
+      </div>
     </div>
   );
 }

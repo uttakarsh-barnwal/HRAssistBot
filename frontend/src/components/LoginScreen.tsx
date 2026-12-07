@@ -57,6 +57,7 @@ export function LoginScreen({ initialNotice = null, onLogin }: Props) {
   return (
     <main className="login-page">
       <section className="login-card">
+        <div className="brand-badge" aria-hidden="true">AS</div>
         <h1>Acme Software HR Assistant</h1>
         <p className="login-subtitle">Select your employee profile to sign in.</p>
         {error && (
