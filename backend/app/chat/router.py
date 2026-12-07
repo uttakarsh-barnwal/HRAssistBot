@@ -1,3 +1,4 @@
+import functools
 import sqlite3
 import time
 import uuid
@@ -28,8 +29,9 @@ def get_rate_limiter() -> SlidingWindowRateLimiter:
     return _rate_limiter
 
 
+@functools.lru_cache(maxsize=1)
 def get_llm_client() -> LLMClient:
-    """FastAPI dependency providing the configured LLMClient."""
+    """FastAPI dependency providing the cached GeminiLLMClient."""
     return GeminiLLMClient()
 
 

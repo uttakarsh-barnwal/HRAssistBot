@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.auth.router import router as auth_router
 from app.chat.router import router as chat_router
 from app.db.connection import init_and_seed_db
+from app.logging_config import log_unhandled_error
 from app.schemas import ChatResponse, ErrorDetail
 
 
@@ -45,19 +46,20 @@ async def validation_exception_handler(request: Request, _exc: RequestValidation
 
 
 @app.exception_handler(Exception)
-async def global_exception_handler(request: Request, _exc: Exception):
+async def global_exception_handler(request: Request, exc: Exception):
     request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
-    return JSONResponse(
-        status_code=500,
-        content={
-            "request_id": request_id,
-            "error": {
-                "code": "INTERNAL_ERROR",
-                "message": "An unexpected error occurred.",
-                "retryable": False,
-            },
-        },
+    log_unhandled_error(request_id=request_id, exc_type=type(exc).__name__)
+    payload = ChatResponse(
+        request_id=request_id,
+        message="Something went wrong. Please try again.",
+        widget=None,
+        error=ErrorDetail(
+            code="INTERNAL_ERROR",
+            message="An unexpected error occurred.",
+            retryable=True,
+        ),
     )
+    return JSONResponse(status_code=500, content=payload.model_dump())
 
 
 app.include_router(auth_router)

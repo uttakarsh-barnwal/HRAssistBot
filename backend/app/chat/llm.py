@@ -26,11 +26,18 @@ class LLMTransientError(Exception):
 
 
 class LLMMalformedError(Exception):
-    """Non-retryable or malformed LLM response (empty candidates, malformed call, blocked)."""
+    """Non-retryable or malformed LLM response (empty candidates, malformed call, rejected)."""
 
-    def __init__(self, message: str, *, code: str = "LLM_ERROR") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "LLM_ERROR",
+        retryable: bool = True,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,7 @@ class LLMClient(Protocol):
         system_prompt: str,
         messages: list[LLMMessage],
         tools: types.Tool,
+        force_tool_call: bool = False,
     ) -> LLMResponse:
         ...
 
@@ -116,12 +124,21 @@ class GeminiLLMClient:
         system_prompt: str,
         messages: list[LLMMessage],
         tools: types.Tool,
+        force_tool_call: bool = False,
     ) -> LLMResponse:
         contents = _to_genai_contents(messages)
+        tool_config = (
+            types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(mode="ANY")
+            )
+            if force_tool_call
+            else None
+        )
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             temperature=0.0,
             tools=[tools],
+            tool_config=tool_config,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
 
@@ -140,13 +157,22 @@ class GeminiLLMClient:
                 return self._parse_response(raw)
             except LLMMalformedError:
                 raise
+            except genai_errors.APIError as exc:
+                if not _is_retryable_api_error(exc):
+                    raise LLMMalformedError(
+                        "LLM request rejected.",
+                        code="LLM_REQUEST_REJECTED",
+                        retryable=False,
+                    ) from exc
+                last_exc = exc
             except Exception as exc:
                 if not _is_retryable_api_error(exc):
                     raise LLMTransientError("LLM request failed.") from exc
                 last_exc = exc
-                if attempt < self._max_attempts:
-                    backoff = (0.5 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.25)
-                    await asyncio.sleep(backoff)
+
+            if attempt < self._max_attempts:
+                backoff = (0.5 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.25)
+                await asyncio.sleep(backoff)
 
         raise LLMTransientError("LLM service temporarily unavailable.") from last_exc
 

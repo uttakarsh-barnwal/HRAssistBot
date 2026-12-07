@@ -29,3 +29,13 @@ def log_chat_event(
         "error_code": error_code,
     }
     logger.info(json.dumps(payload))
+
+
+def log_unhandled_error(*, request_id: str, exc_type: str) -> None:
+    """Emit a structured JSON log line for an unhandled exception without message or traceback."""
+    payload = {
+        "event": "unhandled_error",
+        "request_id": request_id,
+        "exception_type": exc_type,
+    }
+    logger.error(json.dumps(payload))

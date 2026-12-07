@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.chat.guards import mentions_other_employee
 from app.chat.llm import (
     LLMClient,
     LLMMalformedError,
@@ -88,6 +89,33 @@ async def handle_chat(
             None,
         )
 
+    try:
+        if mentions_other_employee(conn, employee_id, chat_req.message):
+            return (
+                ChatResponse(
+                    request_id=request_id,
+                    message=get_decline_message("other_employee_data"),
+                    widget=None,
+                ),
+                [],
+                None,
+            )
+    except DataAccessError:
+        return (
+            ChatResponse(
+                request_id=request_id,
+                message="I'm having trouble accessing HR records right now. Please try again shortly.",
+                widget=None,
+                error=ErrorDetail(
+                    code="DATA_ACCESS_ERROR",
+                    message="Unable to access HR records.",
+                    retryable=True,
+                ),
+            ),
+            [],
+            "DATA_ACCESS_ERROR",
+        )
+
     executor = ToolExecutor(employee_id=employee_id, conn=conn)
     messages = _build_llm_messages(chat_req)
     final_text: str | None = None
@@ -98,6 +126,7 @@ async def handle_chat(
                 system_prompt=SYSTEM_PROMPT,
                 messages=messages,
                 tools=HR_TOOLS,
+                force_tool_call=(iteration == 0),
             )
 
             if llm_resp.is_blocked:
@@ -172,6 +201,17 @@ async def handle_chat(
             final_text = llm_resp.text or ""
             break
 
+        if not executor.call_log:
+            return (
+                ChatResponse(
+                    request_id=request_id,
+                    message=get_decline_message("out_of_scope"),
+                    widget=None,
+                ),
+                [],
+                None,
+            )
+
         if final_text is None:
             final_text = build_deterministic_fallback(executor.tool_outputs)
 
@@ -239,7 +279,7 @@ async def handle_chat(
                 error=ErrorDetail(
                     code=exc.code,
                     message="Model returned an invalid response.",
-                    retryable=True,
+                    retryable=exc.retryable,
                 ),
             ),
             _summarize_tools_for_log(executor),

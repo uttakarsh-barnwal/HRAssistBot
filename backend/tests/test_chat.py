@@ -36,12 +36,14 @@ class FakeLLMClient:
         system_prompt: str,
         messages: list[LLMMessage],
         tools: types.Tool,
+        force_tool_call: bool = False,
     ) -> LLMResponse:
         self.calls.append(
             {
                 "system_prompt": system_prompt,
                 "messages": messages,
                 "tools": tools,
+                "force_tool_call": force_tool_call,
             }
         )
         if not self._responses:
@@ -411,5 +413,184 @@ def test_structured_logging_omits_message_and_leave_values(
         assert "latency_ms" in parsed
     finally:
         logger.propagate = False
+        app.dependency_overrides.clear()
+        conn.close()
+
+
+def test_no_tool_call_triggers_out_of_scope_decline_and_force_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_llm = FakeLLMClient([LLMResponse(text="Sure, here is an ungrounded answer.")])
+    client, conn = _setup_client(monkeypatch, fake_llm)
+    try:
+        with client:
+            resp = client.post(
+                "/chat",
+                json={"message": "Tell me a joke"},
+                headers=_auth_header(2),
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert fake_llm.calls[0]["force_tool_call"] is True
+        assert body["widget"] is None
+        assert "Acme Software HR questions" in body["message"]
+        assert "ungrounded" not in body["message"]
+    finally:
+        app.dependency_overrides.clear()
+        conn.close()
+
+
+def test_other_employee_name_blocked_for_other_user_but_allowed_for_self(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Signed in as Priya (1) asking about Rahul -> blocked before LLM
+    fake_llm_other = FakeLLMClient([])
+    client, conn = _setup_client(monkeypatch, fake_llm_other)
+    try:
+        with client:
+            resp = client.post(
+                "/chat",
+                json={"message": "How many leaves does Rahul have?"},
+                headers=_auth_header(1),
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["widget"] is None
+        assert "other employees" in body["message"]
+        assert fake_llm_other.calls == []
+    finally:
+        app.dependency_overrides.clear()
+        conn.close()
+
+    # Signed in as Rahul (2) asking with his own name -> NOT blocked
+    fake_llm_self = FakeLLMClient(
+        [
+            LLMResponse(
+                text=None,
+                function_calls=[LLMFunctionCall(name="get_my_leave_balance", args={})],
+            ),
+            LLMResponse(text="You have 23 total days remaining."),
+        ]
+    )
+    client2, conn2 = _setup_client(monkeypatch, fake_llm_self)
+    try:
+        with client2:
+            resp2 = client2.post(
+                "/chat",
+                json={"message": "How many leaves does Rahul have?"},
+                headers=_auth_header(2),
+            )
+        assert resp2.status_code == 200
+        assert len(fake_llm_self.calls) == 2
+        assert fake_llm_self.calls[0]["force_tool_call"] is True
+        assert fake_llm_self.calls[1]["force_tool_call"] is False
+        assert resp2.json()["widget"]["type"] == "leave_balance"
+    finally:
+        app.dependency_overrides.clear()
+        conn2.close()
+
+
+def test_manager_leave_balance_blocked_but_who_is_my_manager_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_llm_blocked = FakeLLMClient([])
+    client, conn = _setup_client(monkeypatch, fake_llm_blocked)
+    try:
+        with client:
+            resp = client.post(
+                "/chat",
+                json={"message": "What is my manager's leave balance?"},
+                headers=_auth_header(2),
+            )
+        assert resp.status_code == 200
+        assert "other employees" in resp.json()["message"]
+        assert fake_llm_blocked.calls == []
+    finally:
+        app.dependency_overrides.clear()
+        conn.close()
+
+    fake_llm_allowed = FakeLLMClient(
+        [
+            LLMResponse(
+                text=None,
+                function_calls=[LLMFunctionCall(name="get_my_profile", args={})],
+            ),
+            LLMResponse(text="Your manager is Priya Sharma."),
+        ]
+    )
+    client2, conn2 = _setup_client(monkeypatch, fake_llm_allowed)
+    try:
+        with client2:
+            resp2 = client2.post(
+                "/chat",
+                json={"message": "Who is my manager?"},
+                headers=_auth_header(2),
+            )
+        assert resp2.status_code == 200
+        assert len(fake_llm_allowed.calls) == 2
+        assert "Priya Sharma" in resp2.json()["message"]
+    finally:
+        app.dependency_overrides.clear()
+        conn2.close()
+
+
+def test_unhandled_exception_returns_safe_500_and_logs_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import importlib
+
+    chat_router_mod = importlib.import_module("app.chat.router")
+
+    async def boom(**_kwargs: Any) -> Any:
+        raise RuntimeError("sensitive internal database detail")
+
+    monkeypatch.setattr(chat_router_mod, "handle_chat", boom)
+    fake_llm = FakeLLMClient([])
+    client, conn = _setup_client(monkeypatch, fake_llm)
+    try:
+        with caplog.at_level(logging.ERROR, logger="hrassist"), client:
+            resp = client.post(
+                "/chat",
+                json={"message": "What is my leave balance?"},
+                headers=_auth_header(2),
+            )
+        assert resp.status_code == 500
+        body = resp.json()
+        assert body["message"] == "Something went wrong. Please try again."
+        assert body["widget"] is None
+        assert body["error"]["code"] == "INTERNAL_ERROR"
+        assert body["error"]["retryable"] is True
+        assert "sensitive internal" not in resp.text
+
+        error_logs = [json.loads(r.message) for r in caplog.records if "unhandled_error" in r.message]
+        assert len(error_logs) == 1
+        assert error_logs[0]["request_id"] == body["request_id"]
+        assert error_logs[0]["exception_type"] == "RuntimeError"
+        assert "sensitive internal" not in caplog.records[-1].message
+    finally:
+        app.dependency_overrides.clear()
+        conn.close()
+
+
+def test_llm_request_rejected_is_not_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_llm = FakeLLMClient(
+        [LLMMalformedError("rejected", code="LLM_REQUEST_REJECTED", retryable=False)]
+    )
+    client, conn = _setup_client(monkeypatch, fake_llm)
+    try:
+        with client:
+            resp = client.post(
+                "/chat",
+                json={"message": "What is my profile?"},
+                headers=_auth_header(2),
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["error"]["code"] == "LLM_REQUEST_REJECTED"
+        assert body["error"]["retryable"] is False
+    finally:
         app.dependency_overrides.clear()
         conn.close()
