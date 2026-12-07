@@ -70,6 +70,7 @@ class ToolExecutor:
         self._conn = conn
         self._year = year
         self.call_log: list[ToolCallRecord] = []
+        self.tool_outputs: list[tuple[str, dict[str, Any]]] = []
 
     @property
     def employee_id(self) -> int:
@@ -111,6 +112,7 @@ class ToolExecutor:
                 result_summary=summary,
             )
         )
+        self.tool_outputs.append((tool_name, result))
         return result
 
     def _run_get_my_profile(self, _args: GetMyProfileArgs) -> tuple[dict[str, Any], str]:
